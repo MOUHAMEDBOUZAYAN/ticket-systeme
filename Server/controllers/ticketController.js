@@ -1,5 +1,6 @@
 // Contrôleur des tickets
-const pool = require('../config/database');
+const Ticket = require('../models/Ticket');
+const User = require('../models/User');
 
 // Créer un nouveau ticket
 const createTicket = async (req, res) => {
@@ -16,15 +17,29 @@ const createTicket = async (req, res) => {
     }
 
     // Créer le ticket
-    const result = await pool.query(
-      'INSERT INTO tickets (title, description, user_id) VALUES ($1, $2, $3) RETURNING *',
-      [title.trim(), description?.trim() || '', userId]
-    );
+    const ticket = await Ticket.create({
+      title: title.trim(),
+      description: description?.trim() || '',
+      user_id: userId
+    });
+
+    // Populate pour obtenir les informations de l'utilisateur
+    await ticket.populate('user_id', 'username email');
 
     res.status(201).json({
       success: true,
       message: 'Ticket créé avec succès',
-      data: result.rows[0]
+      data: {
+        id: ticket._id,
+        title: ticket.title,
+        description: ticket.description,
+        status: ticket.status,
+        user_id: ticket.user_id._id,
+        username: ticket.user_id.username,
+        email: ticket.user_id.email,
+        created_at: ticket.createdAt,
+        updated_at: ticket.updatedAt
+      }
     });
 
   } catch (error) {
@@ -42,35 +57,33 @@ const getTickets = async (req, res) => {
     const userId = req.user.id;
     const userRole = req.user.role;
 
-    let query;
-    let params;
+    let query = {};
 
-    if (userRole === 'admin' || userRole === 'support') {
-      // Admin et Support voient tous les tickets
-      query = `
-        SELECT t.*, u.username, u.email 
-        FROM tickets t 
-        JOIN users u ON t.user_id = u.id 
-        ORDER BY t.created_at DESC
-      `;
-      params = [];
-    } else {
-      // User ne voit que ses propres tickets
-      query = `
-        SELECT t.*, u.username, u.email 
-        FROM tickets t 
-        JOIN users u ON t.user_id = u.id 
-        WHERE t.user_id = $1 
-        ORDER BY t.created_at DESC
-      `;
-      params = [userId];
+    // User ne voit que ses propres tickets
+    if (userRole === 'user') {
+      query.user_id = userId;
     }
+    // Admin et Support voient tous les tickets
 
-    const result = await pool.query(query, params);
+    const tickets = await Ticket.find(query)
+      .populate('user_id', 'username email')
+      .sort({ createdAt: -1 });
+
+    const formattedTickets = tickets.map(ticket => ({
+      id: ticket._id,
+      title: ticket.title,
+      description: ticket.description,
+      status: ticket.status,
+      user_id: ticket.user_id._id,
+      username: ticket.user_id.username,
+      email: ticket.user_id.email,
+      created_at: ticket.createdAt,
+      updated_at: ticket.updatedAt
+    }));
 
     res.json({
       success: true,
-      data: result.rows
+      data: formattedTickets
     });
 
   } catch (error) {
@@ -89,41 +102,37 @@ const getTicketById = async (req, res) => {
     const userId = req.user.id;
     const userRole = req.user.role;
 
-    let query;
-    let params;
+    const ticket = await Ticket.findById(ticketId)
+      .populate('user_id', 'username email');
 
-    if (userRole === 'admin' || userRole === 'support') {
-      // Admin et Support peuvent voir tous les tickets
-      query = `
-        SELECT t.*, u.username, u.email 
-        FROM tickets t 
-        JOIN users u ON t.user_id = u.id 
-        WHERE t.id = $1
-      `;
-      params = [ticketId];
-    } else {
-      // User ne peut voir que ses propres tickets
-      query = `
-        SELECT t.*, u.username, u.email 
-        FROM tickets t 
-        JOIN users u ON t.user_id = u.id 
-        WHERE t.id = $1 AND t.user_id = $2
-      `;
-      params = [ticketId, userId];
-    }
-
-    const result = await pool.query(query, params);
-
-    if (result.rows.length === 0) {
+    if (!ticket) {
       return res.status(404).json({
         success: false,
         message: 'Ticket non trouvé'
       });
     }
 
+    // Vérifier les permissions
+    if (userRole === 'user' && ticket.user_id._id.toString() !== userId) {
+      return res.status(403).json({
+        success: false,
+        message: 'Accès refusé'
+      });
+    }
+
     res.json({
       success: true,
-      data: result.rows[0]
+      data: {
+        id: ticket._id,
+        title: ticket.title,
+        description: ticket.description,
+        status: ticket.status,
+        user_id: ticket.user_id._id,
+        username: ticket.user_id.username,
+        email: ticket.user_id.email,
+        created_at: ticket.createdAt,
+        updated_at: ticket.updatedAt
+      }
     });
 
   } catch (error) {
@@ -143,23 +152,18 @@ const updateTicket = async (req, res) => {
     const userId = req.user.id;
     const userRole = req.user.role;
 
-    // Vérifier que le ticket existe et que l'utilisateur y a accès
-    const ticketResult = await pool.query(
-      'SELECT * FROM tickets WHERE id = $1',
-      [ticketId]
-    );
+    // Vérifier que le ticket existe
+    const ticket = await Ticket.findById(ticketId);
 
-    if (ticketResult.rows.length === 0) {
+    if (!ticket) {
       return res.status(404).json({
         success: false,
         message: 'Ticket non trouvé'
       });
     }
 
-    const ticket = ticketResult.rows[0];
-
     // Vérifier les permissions
-    if (userRole === 'user' && ticket.user_id !== userId) {
+    if (userRole === 'user' && ticket.user_id.toString() !== userId) {
       return res.status(403).json({
         success: false,
         message: 'Accès refusé'
@@ -174,48 +178,46 @@ const updateTicket = async (req, res) => {
       });
     }
 
-    // Construire la requête de mise à jour
-    const updates = [];
-    const values = [];
-    let paramCount = 1;
-
+    // Construire l'objet de mise à jour
+    const updates = {};
     if (title !== undefined) {
-      updates.push(`title = $${paramCount++}`);
-      values.push(title.trim());
+      updates.title = title.trim();
     }
-
     if (description !== undefined) {
-      updates.push(`description = $${paramCount++}`);
-      values.push(description.trim());
+      updates.description = description.trim();
     }
-
     if (status !== undefined && (userRole === 'support' || userRole === 'admin')) {
-      updates.push(`status = $${paramCount++}`);
-      values.push(status);
+      updates.status = status;
     }
 
-    if (updates.length === 0) {
+    if (Object.keys(updates).length === 0) {
       return res.status(400).json({
         success: false,
         message: 'Aucune donnée à mettre à jour'
       });
     }
 
-    values.push(ticketId);
-
-    const query = `
-      UPDATE tickets 
-      SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP 
-      WHERE id = $${paramCount} 
-      RETURNING *
-    `;
-
-    const result = await pool.query(query, values);
+    // Mettre à jour le ticket
+    const updatedTicket = await Ticket.findByIdAndUpdate(
+      ticketId,
+      { $set: updates },
+      { new: true, runValidators: true }
+    ).populate('user_id', 'username email');
 
     res.json({
       success: true,
       message: 'Ticket mis à jour avec succès',
-      data: result.rows[0]
+      data: {
+        id: updatedTicket._id,
+        title: updatedTicket.title,
+        description: updatedTicket.description,
+        status: updatedTicket.status,
+        user_id: updatedTicket.user_id._id,
+        username: updatedTicket.user_id.username,
+        email: updatedTicket.user_id.email,
+        created_at: updatedTicket.createdAt,
+        updated_at: updatedTicket.updatedAt
+      }
     });
 
   } catch (error) {
@@ -232,12 +234,9 @@ const deleteTicket = async (req, res) => {
   try {
     const ticketId = req.params.id;
 
-    const result = await pool.query(
-      'DELETE FROM tickets WHERE id = $1 RETURNING *',
-      [ticketId]
-    );
+    const ticket = await Ticket.findByIdAndDelete(ticketId);
 
-    if (result.rows.length === 0) {
+    if (!ticket) {
       return res.status(404).json({
         success: false,
         message: 'Ticket non trouvé'

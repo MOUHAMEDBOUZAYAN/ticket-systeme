@@ -1,35 +1,38 @@
-const { Pool } = require('pg');
+const mongoose = require('mongoose');
 require('dotenv').config();
 
-const pool = new Pool({
-  host: process.env.DB_HOST || 'localhost',
-  port: process.env.DB_PORT || 5432,
-  database: process.env.DB_NAME || 'ticketing_system',
-  user: process.env.DB_USER || 'postgres',
-  password: process.env.DB_PASSWORD || 'Mouhamed12@',
-});
-
-pool.on('connect', () => {
-  console.log('✅ Connecté à la base de données PostgreSQL');
-});
-
-pool.on('error', (err) => {
-  console.error('❌ Erreur de connexion à la base de données:', err);
-});
-
-const testConnection = async () => {
+const connectDB = async () => {
   try {
-    const client = await pool.connect();
-    console.log('✅ Base de données PostgreSQL connectée avec succès!');
+    const mongoURI = process.env.MONGODB_URI || 
+      `mongodb://${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || 27017}/${process.env.DB_NAME || 'ticketing_system'}`;
+
+    console.log(`🔄 Tentative de connexion à MongoDB: ${mongoURI.replace(/\/\/.*@/, '//***:***@')}`);
+
+    await mongoose.connect(mongoURI, {
+      serverSelectionTimeoutMS: 5000, // Timeout après 5s au lieu de 30s
+      socketTimeoutMS: 45000, // Fermer les sockets après 45s d'inactivité
+    });
+
+    console.log('✅ Connecté à la base de données MongoDB');
     console.log(`📊 Base de données: ${process.env.DB_NAME || 'ticketing_system'}`);
-    console.log(`🏠 Host: ${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || 5432}`);
-    client.release();
+    console.log(`🏠 Host: ${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || 27017}`);
   } catch (err) {
     console.error('❌ Erreur de connexion à la base de données:', err.message);
+    console.error('💡 Vérifiez que MongoDB est en cours d\'exécution sur le port 27017');
     process.exit(1);
   }
 };
 
-testConnection();
+mongoose.connection.on('connected', () => {
+  console.log('✅ Base de données MongoDB connectée avec succès!');
+});
 
-module.exports = pool;
+mongoose.connection.on('error', (err) => {
+  console.error('❌ Erreur de connexion à la base de données:', err);
+});
+
+mongoose.connection.on('disconnected', () => {
+  console.log('⚠️ Base de données MongoDB déconnectée');
+});
+
+module.exports = connectDB;

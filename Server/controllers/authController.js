@@ -1,44 +1,54 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const pool = require('../config/database');
+const User = require('../models/User');
 
 const register = async (req, res) => {
   try {
     const { username, email, password } = req.body;
 
-    const existingUser = await pool.query(
-      'SELECT * FROM users WHERE email = $1 OR username = $2',
-      [email, username]
-    );
+    // Vérifier si l'utilisateur existe déjà
+    const existingUser = await User.findOne({
+      $or: [{ email }, { username }]
+    });
 
-    if (existingUser.rows.length > 0) {
+    if (existingUser) {
       return res.status(400).json({
         success: false,
         message: 'Utilisateur déjà existant'
       });
     }
 
+    // Hacher le mot de passe
     const saltRounds = 10;
     const hashedPassword = await bcrypt.hash(password, saltRounds);
 
-    const result = await pool.query(
-      'INSERT INTO users (username, email, password) VALUES ($1, $2, $3) RETURNING id, username, email, role',
-      [username, email, hashedPassword]
-    );
+    // Créer l'utilisateur
+    const user = await User.create({
+      username,
+      email,
+      password: hashedPassword
+    });
 
-    const user = result.rows[0];
-
+    // Générer le token JWT
     const token = jwt.sign(
-      { userId: user.id, role: user.role },
+      { userId: user._id.toString(), role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
     );
+
+    // Convertir l'utilisateur en JSON (le password sera automatiquement exclu)
+    const userObject = user.toJSON();
 
     res.status(201).json({
       success: true,
       message: 'Utilisateur créé avec succès',
       data: {
-        user,
+        user: {
+          id: userObject._id,
+          username: userObject.username,
+          email: userObject.email,
+          role: userObject.role
+        },
         token
       }
     });
@@ -56,20 +66,17 @@ const login = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    const result = await pool.query(
-      'SELECT * FROM users WHERE email = $1',
-      [email]
-    );
+    // Trouver l'utilisateur par email
+    const user = await User.findOne({ email });
 
-    if (result.rows.length === 0) {
+    if (!user) {
       return res.status(401).json({
         success: false,
         message: 'Email ou mot de passe incorrect'
       });
     }
 
-    const user = result.rows[0];
-
+    // Vérifier le mot de passe
     const isPasswordValid = await bcrypt.compare(password, user.password);
 
     if (!isPasswordValid) {
@@ -79,19 +86,27 @@ const login = async (req, res) => {
       });
     }
 
+    // Générer le token JWT
     const token = jwt.sign(
-      { userId: user.id, role: user.role },
+      { userId: user._id.toString(), role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
     );
 
-    const { password: _, ...userWithoutPassword } = user;
+    // Convertir l'utilisateur en JSON (le password sera automatiquement exclu)
+    const userObject = user.toJSON();
 
     res.json({
       success: true,
       message: 'Connexion réussie',
       data: {
-        user: userWithoutPassword,
+        user: {
+          id: userObject._id,
+          username: userObject.username,
+          email: userObject.email,
+          role: userObject.role,
+          created_at: userObject.createdAt
+        },
         token
       }
     });
@@ -109,12 +124,9 @@ const getProfile = async (req, res) => {
   try {
     const userId = req.user.id;
 
-    const result = await pool.query(
-      'SELECT id, username, email, role, created_at FROM users WHERE id = $1',
-      [userId]
-    );
+    const user = await User.findById(userId).select('username email role createdAt');
 
-    if (result.rows.length === 0) {
+    if (!user) {
       return res.status(404).json({
         success: false,
         message: 'Utilisateur non trouvé'
@@ -123,7 +135,13 @@ const getProfile = async (req, res) => {
 
     res.json({
       success: true,
-      data: result.rows[0]
+      data: {
+        id: user._id,
+        username: user.username,
+        email: user.email,
+        role: user.role,
+        created_at: user.createdAt
+      }
     });
 
   } catch (error) {

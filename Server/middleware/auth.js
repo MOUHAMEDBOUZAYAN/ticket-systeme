@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const pool = require('../config/database');
+const User = require('../models/User');
 
 const authenticateToken = async (req, res, next) => {
   const authHeader = req.headers['authorization'];
@@ -12,16 +12,18 @@ const authenticateToken = async (req, res, next) => {
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     
-    const result = await pool.query(
-      'SELECT id, username, email, role FROM users WHERE id = $1',
-      [decoded.userId]
-    );
+    const user = await User.findById(decoded.userId).select('username email role');
 
-    if (result.rows.length === 0) {
+    if (!user) {
       return res.status(401).json({ message: 'Utilisateur non trouvé' });
     }
 
-    req.user = result.rows[0];
+    req.user = {
+      id: user._id.toString(),
+      username: user.username,
+      email: user.email,
+      role: user.role
+    };
     next();
   } catch (error) {
     return res.status(403).json({ message: 'Token invalide' });
@@ -51,18 +53,14 @@ const checkResourceAccess = (resourceType) => {
 
     try {
       if (resourceType === 'ticket') {
-        const result = await pool.query(
-          'SELECT user_id FROM tickets WHERE id = $1',
-          [resourceId]
-        );
+        const Ticket = require('../models/Ticket');
+        const ticket = await Ticket.findById(resourceId);
 
-        if (result.rows.length === 0) {
+        if (!ticket) {
           return res.status(404).json({ message: 'Ticket non trouvé' });
         }
 
-        const ticket = result.rows[0];
-        
-        if (ticket.user_id !== userId && !['support', 'admin'].includes(req.user.role)) {
+        if (ticket.user_id.toString() !== userId && !['support', 'admin'].includes(req.user.role)) {
           return res.status(403).json({ message: 'Accès refusé à ce ticket' });
         }
       }
